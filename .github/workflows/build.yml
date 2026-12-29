@@ -1,0 +1,71 @@
+name: Build NovNq 4.14.186 Android 11 Kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-14 lld-14 llvm-14 \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            build-essential flex bison libssl-dev libelf-dev \
+            bc cpio rsync zip ccache python3 python2 curl git ca-certificates
+
+      - name: Setup KernelSU-Next (legacy v3.4.2 / 33355)
+        run: |
+          curl -LSs https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh | bash -s legacy
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-novnq-r-${{ github.sha }}
+          restore-keys: |
+            ccache-novnq-r-
+
+      - name: Build kernel
+        run: |
+          set -euo pipefail
+          export ARCH=arm64 SUBARCH=arm64
+          export KBUILD_BUILD_USER=NovNq
+          export KBUILD_BUILD_HOST=Chopin
+
+          mkdir -p out
+          make O=out ARCH=arm64 CC="ccache clang-14" LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip chopin_user_defconfig
+          make O=out ARCH=arm64 CC="ccache clang-14" headers_install
+
+          make -j"$(nproc)" O=out ARCH=arm64 \
+            CC="ccache clang-14" \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            KCFLAGS="-w" \
+            KSU_VERSION_OVERRIDE=33355 KSU_VERSION_TAG_OVERRIDE=v3.4.2-legacy \
+            Image.gz-dtb dtbo.img 2>&1 | tee build.log
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: novnq-r-kernel-${{ github.run_number }}
+          path: |
+            out/arch/arm64/boot/Image
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/Image.gz-dtb
+            out/arch/arm64/boot/dtbo.img
+            build.log
+          if-no-files-found: warn
+          retention-days: 14
